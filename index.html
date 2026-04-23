@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>HK Fung Shui Map - Long Press Version</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; font-family: -apple-system, sans-serif; background: #ddd; }
+        #map { width: 100%; height: 100vh; z-index: 1; }
+
+        /* Tool Container */
+        #fs-tool {
+            position: absolute;
+            display: none;
+            pointer-events: none;
+            z-index: 1000;
+            transform: translate(-50%, -50%);
+        }
+
+        /* Fixed 24-Mountain Compass (Stationary) */
+        #chinese-compass {
+            position: absolute;
+            width: 320px;
+            height: 320px;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 1002;
+        }
+
+        /* Rotatable Red Cross (Stretches past markings) */
+        #red-cross {
+            position: absolute;
+            width: 500px;
+            height: 500px;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%) rotate(0deg);
+            z-index: 1001;
+        }
+
+        .cross-line { position: absolute; background: rgba(255, 0, 0, 0.8); }
+        .v-line { width: 2px; height: 100%; left: 50%; top: 0; transform: translateX(-50%); }
+        .h-line { width: 100%; height: 2px; top: 50%; left: 0; transform: translateY(-50%); }
+
+        /* Control UI */
+        #controls {
+            position: absolute;
+            bottom: 30px; left: 50%;
+            transform: translateX(-50%);
+            width: 85%;
+            background: white;
+            padding: 20px;
+            border-radius: 24px;
+            z-index: 2000;
+            box-shadow: 0 12px 40px rgba(0,0,0,0.3);
+            text-align: center;
+        }
+
+        input[type=range] { width: 100%; height: 40px; margin: 10px 0; accent-color: #d9534f; }
+        .hint { font-size: 15px; font-weight: bold; color: #444; }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="controls">
+    <div class="hint">Press and Hold (1s) to place center</div>
+    <input type="range" id="rotate-slider" min="0" max="360" value="0">
+    <div class="hint">Angle: <span id="angle-val">0</span>°</div>
+</div>
+
+<div id="fs-tool">
+    <div id="red-cross">
+        <div class="cross-line v-line"></div>
+        <div class="cross-line h-line"></div>
+    </div>
+    <svg id="chinese-compass" viewBox="0 0 200 200">
+        <circle cx="100" cy="100" r="98" fill="rgba(255,255,255,0.45)" stroke="#000" stroke-width="0.5"/>
+        <g id="markings"></g>
+    </svg>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    // 2026 Centamap Style Endpoints
+    const TOPO_URL = 'https://mapapi.geodata.gov.hk/gs/api/v1.0.0/xyz/basemap/wgs84/{z}/{x}/{y}.png';
+    const LABE_URL = 'https://mapapi.geodata.gov.hk/gs/api/v1.0.0/xyz/label/hk/tc/wgs84/{z}/{x}/{y}.png';
+
+    const map = L.map('map', { 
+        zoomControl: false,
+        doubleClickZoom: true // Native zoom is restored
+    }).setView([22.2850, 114.1722], 18);
+
+    L.tileLayer(TOPO_URL, { maxZoom: 20 }).addTo(map);
+    L.tileLayer(LABE_URL, { maxZoom: 20 }).addTo(map);
+
+    const tool = document.getElementById('fs-tool');
+    const redCross = document.getElementById('red-cross');
+    const slider = document.getElementById('rotate-slider');
+    const angleVal = document.getElementById('angle-val');
+    const markingsG = document.getElementById('markings');
+
+    // Generate 24 Mountains
+    const mtns = ["子","癸","丑","艮","寅","甲","卯","乙","辰","巽","巳","丙","午","丁","未","坤","申","庚","酉","辛","戌","乾","亥","壬"];
+    mtns.forEach((name, i) => {
+        const deg = i * 15;
+        const rad = (deg - 90) * (Math.PI / 180);
+        const x = 100 + 85 * Math.cos(rad);
+        const y = 100 + 85 * Math.sin(rad);
+        
+        let t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        t.setAttribute("x", x); t.setAttribute("y", y);
+        t.setAttribute("fill", i % 3 === 0 ? "red" : "#000");
+        t.setAttribute("font-size", "8.5");
+        t.setAttribute("font-weight", "bold");
+        t.setAttribute("text-anchor", "middle");
+        t.setAttribute("alignment-baseline", "middle");
+        t.setAttribute("transform", `rotate(${deg}, ${x}, ${y})`);
+        t.textContent = name;
+        markingsG.appendChild(t);
+
+        let l = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        l.setAttribute("x1", 100 + 75 * Math.cos(rad));
+        l.setAttribute("y1", 100 + 75 * Math.sin(rad));
+        l.setAttribute("x2", 100 + 98 * Math.cos(rad));
+        l.setAttribute("y2", 100 + 98 * Math.sin(rad));
+        l.setAttribute("stroke", "#333");
+        l.setAttribute("stroke-width", "0.5");
+        markingsG.appendChild(l);
+    });
+
+    let activeLatLng = null;
+
+    // Long Press Logic (Mobile-friendly)
+    let pressTimer;
+    map.on('mousedown touchstart', (e) => {
+        pressTimer = window.setTimeout(() => {
+            activeLatLng = e.latlng;
+            tool.style.display = 'block';
+            updateTool();
+        }, 800); // 0.8 seconds hold
+    });
+
+    map.on('mouseup touchend mousemove touchmove', () => {
+        clearTimeout(pressTimer);
+    });
+
+    function updateTool() {
+        if (!activeLatLng) return;
+        const p = map.latLngToContainerPoint(activeLatLng);
+        tool.style.left = p.x + 'px';
+        tool.style.top = p.y + 'px';
+    }
+
+    map.on('move zoom', updateTool);
+
+    slider.addEventListener('input', (e) => {
+        const v = e.target.value;
+        angleVal.innerText = v;
+        redCross.style.transform = `translate(-50%, -50%) rotate(${v}deg)`;
+    });
+</script>
+</body>
+</html>
